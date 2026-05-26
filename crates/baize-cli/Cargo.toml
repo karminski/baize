@@ -1,0 +1,18 @@
+[package]
+name = "baize-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "CLI for baize disk recovery"
+
+[[bin]]
+name = "baize"
+path = "src/main.rs"
+
+[dependencies]
+baize-core = { path = "../baize-core" }
+baize-ntfs = { path = "../baize-ntfs" }
+baize-llm = { path = "../baize-llm" }
+clap.workspace = true
+serde_json.workspace = true

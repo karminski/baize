@@ -1,0 +1,17 @@
+[package]
+name = "baize-ntfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "NTFS parser for baize Layer 1 recovery"
+
+[dependencies]
+baize-io = { path = "../baize-io" }
+thiserror.workspace = true
+byteorder = "1.5"
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+baize-io = { path = "../baize-io" }
+tempfile = "3.14"

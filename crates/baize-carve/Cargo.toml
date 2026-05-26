@@ -1,0 +1,16 @@
+[package]
+name = "baize-carve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Magic-number file carving for baize Layer 3"
+
+[dependencies]
+baize-io = { path = "../baize-io" }
+thiserror.workspace = true
+serde = { workspace = true, features = ["derive"] }
+memchr.workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"
