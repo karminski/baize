@@ -82,7 +82,6 @@ pub fn record_flags(record: &[u8]) -> u16 {
 }
 
 pub const FLAG_IN_USE: u16 = 0x0001;
-pub const FLAG_DIRECTORY: u16 = 0x0002;
 
 /// Basic structural validation before full attribute parse.
 pub fn validate_record_structure(record: &[u8]) -> bool {

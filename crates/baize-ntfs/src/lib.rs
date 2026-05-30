@@ -11,10 +11,11 @@ mod volume;
 
 pub use attributes::{best_file_name, FileNameAttr, StandardInfoAttr};
 pub use boot::BootSector;
-pub use carve::CarvedRecord;
+pub use carve::{CarveOptions, CarvedRecord};
 pub use carved_volume::{CarvedFileEntry, CarvedVolume};
 pub use data_runs::{decode_data_runs, ClusterRun};
 pub use error::{NtfsError, Result};
 pub use mft::{parse_mft_entry, MftEntry};
+pub use mft_record::fixup_mft_record;
 pub use path_tree::{OutputLayout, PathConfidence, TreeStats};
 pub use volume::{DeletedEntry, NtfsVolume, Recoverability};

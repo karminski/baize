@@ -86,7 +86,7 @@ pub fn builtin_signatures() -> &'static [FileSignature] {
             magic: b"MZ",
             magic_offset: 0,
             max_size: 64 * 1024 * 1024,
-            min_size: 512,
+            min_size: DEFAULT_MIN_SIZE,
             detector: SizeDetector::PeHeader,
         },
         FileSignature {

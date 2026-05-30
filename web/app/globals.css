@@ -1,0 +1,173 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --baize-panel: #f7f7f0;
+  --baize-tab-track: #2e332f;
+}
+
+body {
+  @apply bg-baize-bg text-baize-ink antialiased;
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 12% 8%, rgba(239, 255, 56, 0.74), transparent 28rem),
+    radial-gradient(circle at 88% 12%, rgba(255, 255, 255, 0.55), transparent 24rem),
+    linear-gradient(135deg, #f0ff2f 0%, #d9d9d0 38%, #c8cac0 100%);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+::selection {
+  background: rgba(239, 255, 56, 0.78);
+  color: #1e211f;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  @apply rounded-full bg-baize-line/70;
+}
+
+/* Scrollable but no visible scrollbar */
+.scrollbar-hidden {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scrollbar-hidden::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+:focus-visible {
+  @apply outline-none ring-2 ring-baize-lime ring-offset-2 ring-offset-baize-canvas;
+}
+
+.sector-cell-pending {
+  @apply bg-baize-soft;
+}
+
+.sector-cell-scanned {
+  @apply bg-baize-lime;
+}
+
+.sector-cell-indexed {
+  @apply bg-baize-graphite;
+}
+
+.sector-cell-system {
+  @apply bg-baize-warn;
+}
+
+.disk-cell-free {
+  @apply bg-baize-soft;
+}
+
+.disk-cell-system {
+  @apply bg-baize-ok;
+}
+
+.disk-cell-index {
+  @apply bg-baize-graphite;
+}
+
+.disk-cell-image {
+  @apply bg-baize-err;
+}
+
+.disk-cell-document {
+  @apply bg-baize-warn;
+}
+
+.disk-cell-video {
+  @apply bg-purple-500;
+}
+
+.disk-cell-audio {
+  @apply bg-pink-500;
+}
+
+.disk-cell-archive {
+  @apply bg-yellow-500;
+}
+
+.disk-cell-text {
+  @apply bg-baize-cyan;
+}
+
+.disk-cell-pdf {
+  @apply bg-indigo-500;
+}
+
+.disk-cell-other {
+  @apply bg-baize-line;
+}
+
+.disk-cell-code {
+  @apply bg-indigo-400;
+}
+
+.bg-disk-free {
+  @apply bg-baize-soft;
+}
+
+@keyframes tab-text-grow {
+  0% {
+    transform: scale(0.72);
+    opacity: 0.88;
+  }
+  65% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes tab-text-shrink {
+  0% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(0.72);
+    opacity: 0.88;
+  }
+}
+
+.workspace-tab-copy {
+  transform-origin: left center;
+  transition:
+    font-size 300ms cubic-bezier(0.34, 1.25, 0.64, 1),
+    transform 300ms cubic-bezier(0.34, 1.25, 0.64, 1),
+    opacity 240ms ease;
+}
+
+.workspace-tab-copy.is-active {
+  animation: tab-text-grow 320ms cubic-bezier(0.34, 1.25, 0.64, 1) forwards;
+}
+
+.workspace-tab-copy.is-inactive {
+  animation: tab-text-shrink 260ms ease-in forwards;
+}
+
+@layer utilities {
+  .bg-baize-graphite-glass {
+    background-color: rgb(46 51 47 / 0.8);
+    -webkit-backdrop-filter: blur(24px) saturate(1.15);
+    backdrop-filter: blur(24px) saturate(1.15);
+  }
+}

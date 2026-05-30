@@ -1,6 +1,6 @@
 use baize_llm::{LlmClient, LlmConfig, ThinkingMode};
 use serde_json::json;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn test_config(base_url: &str) -> LlmConfig {
@@ -19,6 +19,24 @@ fn test_config(base_url: &str) -> LlmConfig {
         retry_delay_secs: 0,
         log_level: "error".into(),
     }
+}
+
+#[tokio::test]
+async fn chat_sends_authorization_header() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(header("Authorization", "Bearer test-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "message": { "content": "ok" } }]
+        })))
+        .mount(&server)
+        .await;
+
+    let config = test_config(&server.uri());
+    let client = LlmClient::new(config).unwrap();
+    let reply = client.chat("sys", "hi").await.unwrap();
+    assert_eq!(reply, "ok");
 }
 
 #[tokio::test]

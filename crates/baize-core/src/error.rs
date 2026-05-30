@@ -8,8 +8,8 @@ pub enum CoreError {
     #[error("I/O error: {0}")]
     Io(#[from] baize_io::IoError),
 
-    #[error("image not found: {0}")]
-    ImageNotFound(String),
+    #[error("source not found or not accessible: {0}")]
+    SourceNotFound(String),
 
     #[error("scan error: {0}")]
     Scan(String),

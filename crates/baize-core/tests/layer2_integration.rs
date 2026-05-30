@@ -1,8 +1,10 @@
 //! Layer 2 integration tests against quick-formatted NTFS fixture.
 
 use baize_core::{
-    recover_carved_files, scan_auto, scan_carved_files, scan_deleted_files, RecoveryLayer,
+    recover_carved_files, scan_auto, scan_carved_files, scan_carved_files_with_options,
+    scan_deleted_files, LlmRecoverOptions,
 };
+use baize_ntfs::CarveOptions;
 use baize_ntfs::PathConfidence;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -95,6 +97,26 @@ fn layer2_scan_finds_pre_format_files() {
 }
 
 #[test]
+fn layer2_parallel_scan_matches_single_thread() {
+    let Some((img, manifest)) = require_layer2_fixture() else {
+        return;
+    };
+
+    let single = scan_carved_files(&img).expect("single-thread scan");
+    let parallel = scan_carved_files_with_options(
+        &img,
+        CarveOptions {
+            workers: 4,
+            ..CarveOptions::default()
+        },
+    )
+    .expect("parallel scan");
+
+    assert_eq!(single.recoverable_count, parallel.recoverable_count);
+    assert_eq!(single.recoverable_count, manifest.recoverable_files.len());
+}
+
+#[test]
 fn layer2_excludes_post_format_files() {
     let Some((img, manifest)) = require_layer2_fixture() else {
         return;
@@ -122,7 +144,8 @@ fn layer2_recover_hashes_match() {
     };
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let result = recover_carved_files(&img, temp.path(), None, None).expect("recover");
+    let result = recover_carved_files(&img, temp.path(), None, None, &LlmRecoverOptions::default())
+        .expect("recover");
 
     assert_eq!(result.layer, 2);
     assert_eq!(result.recovered.len(), manifest.recoverable_files.len());
@@ -156,7 +179,7 @@ fn auto_mode_uses_layer2_on_quickformat() {
         return;
     };
 
-    let scan = scan_auto(&img).expect("auto scan");
+    let scan = scan_auto(&img, None, None, CarveOptions::default()).expect("auto scan");
     assert_eq!(scan.layer, 2);
     assert!(scan.recoverable_count >= manifest.recoverable_files.len());
 }

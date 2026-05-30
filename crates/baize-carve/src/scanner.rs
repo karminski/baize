@@ -3,7 +3,7 @@ use crate::quality::score_magic_blob;
 use crate::signatures::{builtin_signatures, primary_extension, FileSignature};
 use crate::size::detect_size;
 use crate::text_scan::scan_text_like_regions;
-use baize_io::BlockDevice;
+use baize_io::{BlockDevice, RegionKind, ScanProgress};
 use memchr::memmem;
 use serde::{Deserialize, Serialize};
 
@@ -37,7 +37,17 @@ struct Candidate {
 }
 
 pub fn scan_device<D: BlockDevice>(device: &mut D) -> Result<Vec<CarvedBlob>> {
+    scan_device_with_progress(device, None)
+}
+
+pub fn scan_device_with_progress<D: BlockDevice>(
+    device: &mut D,
+    progress: Option<&dyn ScanProgress>,
+) -> Result<Vec<CarvedBlob>> {
     let image_len = device.total_sectors() * device.sector_size();
+    if let Some(p) = progress {
+        p.on_bytes(0, image_len);
+    }
     let signatures = builtin_signatures();
     let max_magic = signatures
         .iter()
@@ -58,9 +68,15 @@ pub fn scan_device<D: BlockDevice>(device: &mut D) -> Result<Vec<CarvedBlob>> {
         }
         device.read_bytes(offset, &mut buf[tail_len..])?;
 
+        let scanned_end = offset.saturating_add(read_len as u64);
+        if let Some(p) = progress {
+            p.on_bytes(scanned_end, image_len);
+            p.on_region(offset, scanned_end, RegionKind::Scanned);
+        }
+
         let window_base = offset.saturating_sub(tail_len as u64);
         for sig in signatures {
-            find_matches(&buf, window_base, image_len, sig, device, &mut candidates)?;
+            find_matches(&buf, window_base, image_len, sig, device, &mut candidates, progress)?;
         }
 
         prev_tail = if read_len > max_magic {
@@ -72,6 +88,9 @@ pub fn scan_device<D: BlockDevice>(device: &mut D) -> Result<Vec<CarvedBlob>> {
     }
 
     let mut blobs = dedupe_candidates(candidates);
+    if let Some(p) = progress {
+        p.on_bytes(image_len, image_len);
+    }
     let mut text_blobs = scan_text_like_regions(device, &blobs)?;
     blobs.append(&mut text_blobs);
     blobs.sort_by_key(|b| b.disk_offset);
@@ -85,6 +104,7 @@ fn find_matches<D: BlockDevice>(
     sig: &FileSignature,
     device: &mut D,
     out: &mut Vec<Candidate>,
+    progress: Option<&dyn ScanProgress>,
 ) -> Result<()> {
     let finder = memmem::Finder::new(sig.magic);
     let mut search_from = sig.magic_offset;
@@ -98,7 +118,7 @@ fn find_matches<D: BlockDevice>(
         if hit >= sig.magic_offset {
             let record_start = hit - sig.magic_offset;
             let abs_record = window_base + record_start as u64;
-            if try_add_candidate(device, abs_record, image_len, sig, out).is_ok() {
+            if let Ok(()) = try_add_candidate(device, abs_record, image_len, sig, out, progress) {
                 // ok
             }
         }
@@ -113,6 +133,7 @@ fn try_add_candidate<D: BlockDevice>(
     image_len: u64,
     sig: &FileSignature,
     out: &mut Vec<Candidate>,
+    progress: Option<&dyn ScanProgress>,
 ) -> Result<()> {
     let read_len = MAX_READ_AHEAD.min(sig.max_size).min(image_len - offset) as usize;
     if read_len < sig.min_size as usize {
@@ -128,6 +149,9 @@ fn try_add_candidate<D: BlockDevice>(
     };
     let sample_len = (size as usize).min(data.len());
     let quality = score_magic_blob(&data[..sample_len], sig.id, integrity);
+    if let Some(p) = progress {
+        p.on_region(offset, offset.saturating_add(size), RegionKind::Indexed);
+    }
     out.push(Candidate {
         offset,
         size,

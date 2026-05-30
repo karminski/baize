@@ -115,6 +115,15 @@ LLM 适合 **排序 + 边界判定**；聚类可用 embedding API 或本地模�
 
 原则：**结构修复 = 规则引擎为主，LLM 补全文本/XML 部分**；二进制主体不要全靠 LLM 猜。
 
+**已落地**：
+
+- HTML/XML：规则检查标签形态，必要时 LLM 返回 balanced markup。
+- JSON：先规则补齐括号/引号并用 `serde_json` 验证，失败后再请求 LLM 返回 JSON only。
+- RTF：规则补齐 `{}` 平衡。
+- ZIP：对缺 central directory 的 local-header ZIP 重新打包。
+- PDF：补最小 trailer/startxref/`%%EOF`，标记为 heuristic。
+- SQLite：识别 header 和 page size，仅做 page boundary 对齐，不让 LLM 猜二进制页内容。
+
 ---
 
 ### 6. Layer 2 路径/文件名 AI 辅助（中收益）
@@ -129,6 +138,8 @@ Layer 2 常有 `_flat/`、`_partial/`，路径重建失败但 **MFT 里可能还
 
 这不增加 carve 数量，但提高 **「找得到且认得出来」** 的比例。
 
+**已落地**：Layer 2 recover 在 `--llm` 下只对 `_flat/` / `_partial` 或非 high confidence 结果调用 path assist，输出 `llm_suggested_path`、`llm_path_confidence`、`llm_path_reason`。默认不移动文件，避免幻觉路径影响原始恢复结果。
+
 ---
 
 ### 7. 跨层去重与「最佳副本」选择（中收益）
@@ -142,6 +153,8 @@ Layer 2 常有 `_flat/`、`_partial/`，路径重建失败但 **MFT 里可能还
 - 保留 **最完整的一份**
 
 避免用户以为「恢复了 4 个」其实 3 个是重复或损坏副本。
+
+**已落地**：新增 `--dedupe` 和 `--auto-merge`。前者对当前结果标记重复项，后者显式运行多层恢复并做跨层 best-copy 选择。首版不删除任何恢复产物，只在 JSON 中写入 `selected_as_best`、`duplicate_of`、`selection_reason` 和 `dedupe_summary`。
 
 ---
 
@@ -159,6 +172,15 @@ Layer 2 常有 `_flat/`、`_partial/`，路径重建失败但 **MFT 里可能还
 ```
 
 把 LLM 预算花在 **最可能救回来的文件** 上，整体成功率/成本比更好。
+
+**已落地**：新增可选 `--triage`（scan / recover）与 `--triage-large-file-mb`（recover，默认 8MB）。启用后：
+
+- 采样 boot/MFT + 轻量 L2 探测，判断场景（误删 / 快格 / 全毁）并推荐 layer
+- `--auto --triage` 直接跳到推荐层，必要时 fallback
+- `--triage --llm` 时对 LLM repair 做预算门控（truncated/text-like 优先，大文件跳过 repair，仍做 naming）
+- JSON 输出 `triage_summary`（scenario、confidence、recommended_layer、signals）
+
+**限制**：首版不做 L3 部分字节范围扫描；TotalDestruction 仍全盘 carve。默认不开启分诊。
 
 ---
 

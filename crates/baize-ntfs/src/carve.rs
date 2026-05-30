@@ -6,10 +6,45 @@ use crate::mft_record::{
     validate_record_structure, FLAG_IN_USE,
 };
 use crate::{NtfsError, Result};
-use baize_io::BlockDevice;
+use baize_io::{open_read_only, BlockDevice, RegionKind, ScanProgress};
+use rayon::prelude::*;
 use std::collections::HashMap;
+use std::path::Path;
 
 const SYSTEM_ENTRY_MAX: u64 = 11;
+
+pub const DEFAULT_BATCH_BYTES: u64 = 1 << 20;
+pub const MAX_CARVE_WORKERS: usize = 64;
+
+/// Layer 2 MFT carve tuning (parallel workers and batch read size).
+#[derive(Debug, Clone, Copy)]
+pub struct CarveOptions {
+    pub workers: usize,
+    pub batch_bytes: u64,
+}
+
+impl Default for CarveOptions {
+    fn default() -> Self {
+        Self {
+            workers: 1,
+            batch_bytes: DEFAULT_BATCH_BYTES,
+        }
+    }
+}
+
+impl CarveOptions {
+    pub fn normalized(self) -> Self {
+        let workers = if self.workers == 0 {
+            1
+        } else {
+            self.workers.min(MAX_CARVE_WORKERS)
+        };
+        Self {
+            workers,
+            batch_bytes: self.batch_bytes.max(1),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct CarvedRecord {
@@ -21,52 +56,360 @@ pub struct CarvedRecord {
     pub raw: Vec<u8>,
 }
 
-/// Scan the entire device for MFT records at a given record size.
+fn align_up(value: u64, align: u64) -> u64 {
+    if align == 0 {
+        return value;
+    }
+    ((value + align - 1) / align) * align
+}
+
+fn align_down(value: u64, align: u64) -> u64 {
+    if align == 0 {
+        return value;
+    }
+    (value / align) * align
+}
+
+/// Split `[0, total_bytes)` into worker ranges aligned to `record_size`.
+pub fn split_aligned_ranges(total_bytes: u64, record_size: usize, workers: usize) -> Vec<(u64, u64)> {
+    let rs = record_size as u64;
+    if record_size == 0 {
+        return Vec::new();
+    }
+
+    let aligned_total = align_down(total_bytes, rs);
+    if aligned_total == 0 {
+        return Vec::new();
+    }
+
+    if workers <= 1 {
+        return vec![(0, aligned_total)];
+    }
+
+    let workers = workers.min(MAX_CARVE_WORKERS);
+    let slots = aligned_total / rs;
+    if slots == 0 {
+        return Vec::new();
+    }
+
+    let base_slots = slots / workers as u64;
+    let remainder = slots % workers as u64;
+
+    let mut ranges = Vec::with_capacity(workers);
+    let mut start = 0u64;
+    for i in 0..workers {
+        let extra = if (i as u64) < remainder { 1 } else { 0 };
+        let count = base_slots + extra;
+        if count == 0 {
+            continue;
+        }
+        let end = start + count * rs;
+        ranges.push((start, end));
+        start = end;
+    }
+    ranges
+}
+
+fn try_parse_carved_slot(
+    buf: &mut [u8],
+    offset: u64,
+    record_size: usize,
+    sector_size: usize,
+    mft_base: u64,
+) -> Option<CarvedRecord> {
+    fixup_mft_record(buf, sector_size);
+    if !validate_record_structure(buf) {
+        return None;
+    }
+
+    let mft_index = derive_mft_index(buf, offset, mft_base, record_size)
+        .unwrap_or_else(|| synthetic_mft_index(offset, record_size));
+    let sequence = sequence_from_record(buf);
+    let entry = parse_mft_entry(mft_index, buf).ok()?;
+    if !should_keep_carved(mft_index, &entry) {
+        return None;
+    }
+
+    Some(CarvedRecord {
+        disk_offset: offset,
+        record_size,
+        mft_index,
+        sequence,
+        entry,
+        raw: buf.to_vec(),
+    })
+}
+
+/// Mark boot sector and $MFT regions on a scan progress map.
+pub fn mark_ntfs_system_regions(progress: &dyn ScanProgress, boot: &BootSector, image_len: u64) {
+    let bpc = boot.bytes_per_cluster();
+    progress.on_region(0, 512.min(image_len), RegionKind::System);
+    let mft_off = boot.mft_byte_offset();
+    let mft_span = (64u64).saturating_mul(bpc).min(image_len.saturating_sub(mft_off));
+    if mft_span > 0 {
+        progress.on_region(mft_off, mft_off + mft_span, RegionKind::System);
+    }
+    let mirror_off = boot.mft_mirror_cluster.saturating_mul(bpc);
+    let mirror_span = (16u64).saturating_mul(bpc).min(image_len.saturating_sub(mirror_off));
+    if mirror_span > 0 {
+        progress.on_region(mirror_off, mirror_off + mirror_span, RegionKind::System);
+    }
+}
+
+/// Scan a byte range for MFT records using batched sequential reads.
+pub fn carve_mft_records_range<D: BlockDevice>(
+    device: &mut D,
+    start: u64,
+    end: u64,
+    record_size: usize,
+    sector_size: usize,
+    mft_base: u64,
+    batch_bytes: u64,
+    progress: Option<&dyn ScanProgress>,
+    worker: Option<(usize, usize)>,
+) -> Result<Vec<CarvedRecord>> {
+    let rs = record_size as u64;
+    if record_size == 0 || end <= start {
+        return Ok(Vec::new());
+    }
+
+    let batch_bytes = batch_bytes.max(rs).max(1);
+    let range_len = end.saturating_sub(start);
+    let image_len = device.total_sectors() * device.sector_size();
+    let mut found = Vec::new();
+    let mut offset = align_up(start, rs);
+
+    while offset + rs <= end {
+        let remaining = end - offset;
+        let batch_len = align_down(remaining.min(batch_bytes), rs);
+        if batch_len < rs {
+            let mut buf = vec![0u8; record_size];
+            if device.read_bytes(offset, &mut buf).is_ok() {
+                if let Some(record) =
+                    try_parse_carved_slot(&mut buf, offset, record_size, sector_size, mft_base)
+                {
+                    report_index_hit(progress, record.disk_offset, rs);
+                    found.push(record);
+                }
+            }
+            report_range_scanned(
+                progress,
+                worker,
+                start,
+                range_len,
+                offset + rs - start,
+                image_len,
+            );
+            offset += rs;
+            continue;
+        }
+
+        let mut batch_buf = vec![0u8; batch_len as usize];
+        if device.read_bytes(offset, &mut batch_buf).is_err() {
+            offset += rs;
+            continue;
+        }
+
+        for slot in (0..batch_len).step_by(record_size) {
+            let slot_offset = offset + slot;
+            let start_idx = slot as usize;
+            let end_idx = start_idx + record_size;
+            let mut slot_buf = batch_buf[start_idx..end_idx].to_vec();
+            if let Some(record) = try_parse_carved_slot(
+                &mut slot_buf,
+                slot_offset,
+                record_size,
+                sector_size,
+                mft_base,
+            ) {
+                report_index_hit(progress, record.disk_offset, rs);
+                found.push(record);
+            }
+        }
+
+        offset += batch_len;
+        report_range_scanned(progress, worker, start, range_len, offset - start, image_len);
+    }
+
+    Ok(found)
+}
+
+fn report_index_hit(progress: Option<&dyn ScanProgress>, offset: u64, record_size: u64) {
+    if let Some(p) = progress {
+        p.on_region(offset, offset + record_size, RegionKind::Indexed);
+    }
+}
+
+fn report_range_scanned(
+    progress: Option<&dyn ScanProgress>,
+    worker: Option<(usize, usize)>,
+    range_start: u64,
+    range_len: u64,
+    scanned_in_range: u64,
+    total_bytes: u64,
+) {
+    let Some(p) = progress else {
+        return;
+    };
+    let end = range_start + scanned_in_range.min(range_len);
+    if end > range_start {
+        p.on_region(range_start, end, RegionKind::Scanned);
+    }
+    if let Some((workers, worker_id)) = worker {
+        p.on_worker_bytes(workers, worker_id, scanned_in_range.min(range_len), range_len);
+    } else {
+        p.on_bytes(end.min(total_bytes), total_bytes);
+    }
+}
+
+/// Scan the entire device for MFT records at a given record size (single handle).
 pub fn carve_mft_records<D: BlockDevice>(
     device: &mut D,
     record_size: usize,
     sector_size: usize,
     mft_base: u64,
 ) -> Result<Vec<CarvedRecord>> {
+    carve_mft_records_with_batch(device, record_size, sector_size, mft_base, DEFAULT_BATCH_BYTES, None)
+}
+
+pub fn carve_mft_records_with_batch<D: BlockDevice>(
+    device: &mut D,
+    record_size: usize,
+    sector_size: usize,
+    mft_base: u64,
+    batch_bytes: u64,
+    progress: Option<&dyn ScanProgress>,
+) -> Result<Vec<CarvedRecord>> {
     let image_len = device.total_sectors() * device.sector_size();
     if record_size == 0 || image_len < record_size as u64 {
         return Ok(Vec::new());
     }
 
-    let mut found = Vec::new();
-    let mut offset = 0u64;
+    carve_mft_records_range(
+        device,
+        0,
+        image_len,
+        record_size,
+        sector_size,
+        mft_base,
+        batch_bytes,
+        progress,
+        None,
+    )
+}
 
-    while offset + record_size as u64 <= image_len {
-        let mut buf = vec![0u8; record_size];
-        if device.read_bytes(offset, &mut buf).is_err() {
-            offset += record_size as u64;
-            continue;
-        }
-
-        fixup_mft_record(&mut buf, sector_size);
-
-        if validate_record_structure(&buf) {
-            let mft_index = derive_mft_index(&buf, offset, mft_base, record_size)
-                .unwrap_or_else(|| synthetic_mft_index(offset, record_size));
-            let sequence = sequence_from_record(&buf);
-            if let Ok(entry) = parse_mft_entry(mft_index, &buf) {
-                if should_keep_carved(mft_index, &entry) {
-                    found.push(CarvedRecord {
-                        disk_offset: offset,
-                        record_size,
-                        mft_index,
-                        sequence,
-                        entry,
-                        raw: buf,
-                    });
-                }
-            }
-        }
-
-        offset += record_size as u64;
+/// Parallel MFT carve using one read-only handle per worker.
+pub fn carve_mft_records_parallel(
+    source: &Path,
+    record_size: usize,
+    sector_size: usize,
+    mft_base: u64,
+    image_len: u64,
+    opts: CarveOptions,
+    progress: Option<&dyn ScanProgress>,
+) -> Result<Vec<CarvedRecord>> {
+    let opts = opts.normalized();
+    if opts.workers <= 1 {
+        let mut device = open_read_only(source).map_err(NtfsError::Io)?;
+        return carve_mft_records_with_batch(
+            &mut device,
+            record_size,
+            sector_size,
+            mft_base,
+            opts.batch_bytes,
+            progress,
+        );
     }
 
-    Ok(found)
+    let ranges = split_aligned_ranges(image_len, record_size, opts.workers);
+    let workers = ranges.len();
+    let results: Result<Vec<Vec<CarvedRecord>>> = ranges
+        .into_par_iter()
+        .enumerate()
+        .map(|(worker_id, (start, end))| {
+            let mut device = open_read_only(source).map_err(NtfsError::Io)?;
+            carve_mft_records_range(
+                &mut device,
+                start,
+                end,
+                record_size,
+                sector_size,
+                mft_base,
+                opts.batch_bytes,
+                progress,
+                Some((workers, worker_id)),
+            )
+        })
+        .collect();
+
+    Ok(results?.into_iter().flatten().collect())
+}
+
+/// Run one or two record-size passes and apply the post-carve pipeline.
+pub fn carve_all_passes(
+    source: &Path,
+    device: &mut baize_io::ReadOnlyDevice,
+    boot: &BootSector,
+    opts: CarveOptions,
+    progress: Option<&dyn ScanProgress>,
+) -> Result<Vec<CarvedRecord>> {
+    let opts = opts.normalized();
+    let sector_size = boot.bytes_per_sector as usize;
+    let record_size = boot.mft_record_size() as usize;
+    let mft_base = boot.mft_byte_offset();
+    let image_len = device.total_sectors() * device.sector_size();
+
+    if let Some(p) = progress {
+        p.on_bytes(0, image_len);
+        mark_ntfs_system_regions(p, boot, image_len);
+    }
+
+    let passes: Vec<usize> = if record_size == 4096 {
+        vec![4096]
+    } else {
+        vec![record_size, 4096]
+    };
+
+    let mut records = Vec::new();
+    if opts.workers <= 1 {
+        for pass_rs in passes {
+            records.extend(carve_mft_records_with_batch(
+                device,
+                pass_rs,
+                sector_size,
+                mft_base,
+                opts.batch_bytes,
+                progress,
+            )?);
+        }
+    } else {
+        let pass_results: Result<Vec<Vec<CarvedRecord>>> = passes
+            .into_par_iter()
+            .map(|pass_rs| {
+                carve_mft_records_parallel(
+                    source,
+                    pass_rs,
+                    sector_size,
+                    mft_base,
+                    image_len,
+                    opts,
+                    progress,
+                )
+            })
+            .collect();
+        for pass_records in pass_results? {
+            records.extend(pass_records);
+        }
+    }
+
+    if let Some(p) = progress {
+        p.on_bytes(image_len, image_len);
+    }
+
+    let records = dedupe_by_offset(records);
+    let records = dedupe_prefer_old_fragments(boot, records);
+    let records = drop_synthetic_fragments(records, record_size);
+    Ok(filter_new_fs_active(boot, records))
 }
 
 fn is_at_new_mft_slot(record: &CarvedRecord, boot: &BootSector) -> bool {
@@ -237,6 +580,59 @@ mod carve_fixture_tests {
             .join("..")
             .join("fixtures")
             .join(name)
+    }
+
+    #[test]
+    fn split_aligned_ranges_covers_full_image_without_gaps() {
+        let total = 4096 * 100 + 512;
+        let ranges = split_aligned_ranges(total, 4096, 4);
+        assert_eq!(ranges.first().map(|r| r.0), Some(0));
+        assert_eq!(ranges.last().map(|r| r.1), Some(4096 * 100));
+        for window in ranges.windows(2) {
+            assert_eq!(window[0].1, window[1].0);
+        }
+        for (start, end) in &ranges {
+            assert_eq!(*start % 4096, 0);
+            assert_eq!(*end % 4096, 0);
+            assert!(end > start);
+        }
+    }
+
+    #[test]
+    fn parallel_carve_matches_single_thread_on_fixture() {
+        let path = fixture("ntfs-deleted-v1.img");
+        if !path.exists() {
+            return;
+        }
+
+        let mut device = ImageReader::open(&path).unwrap();
+        let mut boot_buf = vec![0u8; 512];
+        device.read_sector(0, &mut boot_buf).unwrap();
+        let boot = BootSector::parse(&boot_buf).unwrap();
+        let rs = boot.mft_record_size() as usize;
+        let base = boot.mft_byte_offset();
+        let image_len = device.total_sectors() * device.sector_size();
+
+        let single = carve_mft_records(&mut device, rs, boot.bytes_per_sector as usize, base).unwrap();
+        let parallel = carve_mft_records_parallel(
+            &path,
+            rs,
+            boot.bytes_per_sector as usize,
+            base,
+            image_len,
+            CarveOptions {
+                workers: 4,
+                batch_bytes: DEFAULT_BATCH_BYTES,
+            },
+            None,
+        )
+        .unwrap();
+
+        let mut single_offsets: Vec<_> = single.iter().map(|r| r.disk_offset).collect();
+        let mut parallel_offsets: Vec<_> = parallel.iter().map(|r| r.disk_offset).collect();
+        single_offsets.sort_unstable();
+        parallel_offsets.sort_unstable();
+        assert_eq!(single_offsets, parallel_offsets);
     }
 
     #[test]

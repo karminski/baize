@@ -5,6 +5,9 @@ pub enum NtfsError {
     #[error("invalid NTFS boot sector")]
     InvalidBootSector,
 
+    #[error("volume is not NTFS (expected NTFS OEM ID in boot sector)")]
+    NotNtfsVolume,
+
     #[error("invalid MFT record magic at entry {entry}")]
     InvalidMftMagic { entry: u64 },
 

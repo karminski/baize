@@ -1,15 +1,14 @@
+use crate::source::ensure_source_accessible;
 use crate::types::{
     is_recoverable_layer1, recoverability_reason_layer1, DeletedFileInfo, ScanResult,
 };
-use crate::{CoreError, Result};
+use crate::Result;
 use baize_ntfs::NtfsVolume;
 use std::path::Path;
 
 pub fn scan_deleted_files(image_path: impl AsRef<Path>) -> Result<ScanResult> {
     let image_path = image_path.as_ref();
-    if !image_path.exists() {
-        return Err(CoreError::ImageNotFound(image_path.display().to_string()));
-    }
+    ensure_source_accessible(image_path)?;
 
     let mut volume = NtfsVolume::open_image(image_path)?;
     let deleted = volume.scan_deleted()?;
@@ -38,6 +37,9 @@ pub fn scan_deleted_files(image_path: impl AsRef<Path>) -> Result<ScanResult> {
             source: None,
             llm_summary: None,
             llm_renamed: None,
+            llm_suggested_path: None,
+            llm_path_confidence: None,
+            llm_path_reason: None,
         })
         .collect();
 
@@ -52,5 +54,7 @@ pub fn scan_deleted_files(image_path: impl AsRef<Path>) -> Result<ScanResult> {
         deleted_count: files.len(),
         recoverable_count,
         files,
+        triage_summary: None,
+        disk_layout: None,
     })
 }

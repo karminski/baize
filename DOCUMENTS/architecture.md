@@ -20,7 +20,11 @@ baize/
 │   ├── baize-carve/   # Layer 3 magic signatures + scanner
 │   ├── baize-llm/     # OpenAI-compatible client + LLM pipeline
 │   ├── baize-core/    # Recovery orchestration (L1–L3, auto)
+│   ├── baize-tui/     # Sector map progress UI
+│   ├── baize-agent/   # AI wizard FSM + phased tool_call + split TUI
+│   ├── baize-server/  # Localhost axum API + SSE + static Web UI
 │   └── baize-cli/     # CLI entry point
+├── web/               # Next.js static export (chat + sector map)
 ```
 
 ## Dependency Graph
@@ -28,15 +32,27 @@ baize/
 ```mermaid
 flowchart TB
   cli[baize-cli]
+  server[baize-server]
+  agent[baize-agent]
   core[baize-core]
+  tui[baize-tui]
   ntfs[baize-ntfs]
   carve[baize-carve]
   llm[baize-llm]
   io[baize-io]
+  web[web Next.js]
+  cli --> server
+  cli --> agent
   cli --> core
+  server --> agent
+  web -->|REST SSE| server
+  agent --> llm
+  agent --> tui
+  agent --> io
   core --> ntfs
   core --> carve
   core --> llm
+  tui --> io
   ntfs --> io
   carve --> io
 ```
@@ -47,6 +63,9 @@ flowchart TB
 
 - `BlockDevice` trait: sector/cluster reads
 - `ImageReader`: raw `.img` / `.dd` file backed device
+- `ReadOnlyDevice`: unified opener for image files and Windows live volumes (`\\.\X:`)
+- `WindowsVolumeReader` (Windows only): read-only raw access to mounted drive letters
+- `dump_block_device`: sector-accurate volume → raw image copy (CLI `baize dump`)
 
 ### baize-ntfs
 
@@ -68,13 +87,51 @@ OpenAI-compatible chat client, `.env` config, pipeline stages (naming, repair, r
 - Layer 2: `scan_carved_files`, `recover_carved_files`
 - Layer 3: `scan_carved_blobs`, `recover_carved_blobs`
 - Auto: `scan_auto`, `recover_auto` (L1 → L2 → L3)
+- **Feature search:** `feature_search` module — `parse_profile`, `metadata_filter`, `content_probe`, `office_ooxml` (docx/xlsx), `rank_hits`, `search_by_features` (see [feature-search-design.md](feature-search-design.md))
 - Types: `ScanResult`, `RecoverResult`, `CarveStats`, LLM fields
+
+### baize-tui
+
+- `SectorMapView` / `ProgressGuard`: defrag-style scan progress (CLI + agent)
+
+### baize-agent
+
+- FSM-driven wizard: Welcome → Intent → PickTarget → Probe → Confirm → Scan → Review → (FeatureSearch → FeatureConfirm) → Decide
+- Feature-guided path: `capture_search_clues`, `search_by_features`, `preview_candidate`, `recover_selected`
+- `PhaseToolRegistry`: only injects tools for the current phase (no global tool dump)
+- `AgentService`: shared headless session orchestration + SSE events (Web + TUI frontends)
+- `baize agent` subcommand: split ratatui UI (chat + status/sector map) over `AgentService`
+
+### baize-server
+
+- Localhost-only axum API (`127.0.0.1`, default port 3847)
+- REST: sessions, messages, confirm, scan results, file search, volumes, `GET /recovery-history`
+- SSE: `session_updated`, `scan_progress`, `scan_complete`, `recover_*`, `error`
+- Serves Next.js static export from `web/out` when present
+- Default CLI entry: `baize` / `baize web`
+
+### baize-io volumes
+
+- `list_volumes()` (Windows drive letters)
+- `probe_target()` / `validate_image_path()`
+- `list_recent_images()` — persisted history in `~/.baize/recent-images.json` (updated on successful image `set_target`), plus shallow discovery under Downloads/Documents/Desktop when history has fewer than the requested limit
+- `default_recover_output_base()` — `~/baize-recovered` (override `BAIZE_RECOVER_BASE` in tests)
+
+### Recovery history (Web)
+
+- Each Web session writes recovered files under `{baize-recovered}/session-{timestamp}/`
+- On recover complete, `baize-core` writes `recover-manifest.json` in that directory (source image, layer, file list)
+- `GET /api/recovery-history` lists up to 30 recent sessions with manifests (skips dirs without manifest)
 
 ### baize-cli
 
 ```bash
-baize scan  --image PATH [--layer 1|2|3] [--auto] [--json]
-baize recover --image PATH --output DIR [--layer 1|2|3] [--auto] [--llm] [--id N] [--json]
+baize                    # Web UI (localhost)
+baize web [--port N] [--no-open]
+baize agent [--output DIR] [--carve-threads N]
+baize scan  --image PATH | --device H: [--layer 1|2|3] [--auto] [--json]
+baize search --clues "..." --image PATH | --device H: [--layer 1] [--from-scan scan.json] [--json] [--no-llm-rank]
+baize recover --image PATH | --device H: --output DIR [--layer 1|2|3] [--auto] [--llm] [--id N] [--json]
 ```
 
 ## Auto Flow
@@ -107,7 +164,7 @@ flowchart TD
 
 | Version | Addition |
 |---------|----------|
-| v0.3 | HTTP API + Next.js web UI |
 | v1.1 | RAW disk / GPT partition locate |
+| v1.2 | Remote/LAN Web access + auth |
 
-See [layer1-design.md](layer1-design.md), [layer2-design.md](layer2-design.md), [layer3-design.md](layer3-design.md).
+See [layer1-design.md](layer1-design.md), [layer2-design.md](layer2-design.md), [layer3-design.md](layer3-design.md), [feature-search-design.md](feature-search-design.md).

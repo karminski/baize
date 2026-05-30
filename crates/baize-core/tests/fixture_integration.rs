@@ -143,7 +143,7 @@ fn recover_matches_manifest_hashes() {
     };
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let result = recover_files(&img, temp.path(), None).expect("recover");
+    let result = recover_files(&img, temp.path(), None, None).expect("recover");
 
     assert_eq!(result.recovered.len(), manifest.deleted_files.len());
 

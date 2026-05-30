@@ -1,0 +1,28 @@
+[package]
+name = "baize-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "AI-guided disk recovery agent for baize"
+
+[dependencies]
+baize-core = { path = "../baize-core" }
+baize-io = { path = "../baize-io" }
+baize-llm = { path = "../baize-llm" }
+baize-tui = { path = "../baize-tui" }
+baize-ntfs = { path = "../baize-ntfs" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync"] }
+ratatui.workspace = true
+crossterm.workspace = true
+schemars.workspace = true
+dialoguer.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+tracing.workspace = true
+unicode-width = "0.2"
+
+[dev-dependencies]
+tempfile = "3.14"

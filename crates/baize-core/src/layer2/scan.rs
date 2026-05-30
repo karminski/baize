@@ -1,15 +1,30 @@
+use crate::source::ensure_source_accessible;
 use crate::types::{DeletedFileInfo, ScanResult};
-use crate::{CoreError, Result};
-use baize_ntfs::CarvedVolume;
+use crate::{ScanProgress, Result};
+use baize_ntfs::{CarveOptions, CarvedVolume};
 use std::path::Path;
 
 pub fn scan_carved_files(image_path: impl AsRef<Path>) -> Result<ScanResult> {
-    let image_path = image_path.as_ref();
-    if !image_path.exists() {
-        return Err(CoreError::ImageNotFound(image_path.display().to_string()));
-    }
+    scan_carved_files_with_options(image_path, CarveOptions::default())
+}
 
-    let volume = CarvedVolume::open_carve(image_path)?;
+pub fn scan_carved_files_with_options(
+    image_path: impl AsRef<Path>,
+    carve_options: CarveOptions,
+) -> Result<ScanResult> {
+    scan_carved_files_with_progress(image_path, carve_options, None)
+}
+
+pub fn scan_carved_files_with_progress(
+    image_path: impl AsRef<Path>,
+    carve_options: CarveOptions,
+    progress: Option<&dyn ScanProgress>,
+) -> Result<ScanResult> {
+    let image_path = image_path.as_ref();
+    ensure_source_accessible(image_path)?;
+
+    let volume =
+        CarvedVolume::open_carve_with_options_and_progress(image_path, carve_options, progress)?;
     let (entries, stats, warnings) = volume.scan_files()?;
 
     let files: Vec<DeletedFileInfo> = entries
@@ -36,6 +51,9 @@ pub fn scan_carved_files(image_path: impl AsRef<Path>) -> Result<ScanResult> {
             source: None,
             llm_summary: None,
             llm_renamed: None,
+            llm_suggested_path: None,
+            llm_path_confidence: None,
+            llm_path_reason: None,
         })
         .collect();
 
@@ -50,5 +68,7 @@ pub fn scan_carved_files(image_path: impl AsRef<Path>) -> Result<ScanResult> {
         deleted_count: files.len(),
         recoverable_count,
         files,
+        triage_summary: None,
+        disk_layout: None,
     })
 }

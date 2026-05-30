@@ -8,6 +8,7 @@ description = "NTFS parser for baize Layer 1 recovery"
 
 [dependencies]
 baize-io = { path = "../baize-io" }
+rayon.workspace = true
 thiserror.workspace = true
 byteorder = "1.5"
 serde = { workspace = true, features = ["derive"] }

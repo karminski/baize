@@ -4,7 +4,8 @@ use crate::carve::read_attribute_data;
 use crate::mft::{parse_mft_entry, MftEntry};
 use crate::mft_record::fixup_mft_record;
 use crate::{NtfsError, Result};
-use baize_io::{BlockDevice, ImageReader};
+use baize_io::{open_read_only, BlockDevice, ReadOnlyDevice, RegionKind, ScanProgress};
+use crate::carve::mark_ntfs_system_regions;
 
 const ROOT_MFT_INDEX: u64 = 5;
 const SYSTEM_ENTRY_MAX: u64 = 11;
@@ -33,24 +34,55 @@ pub struct NtfsVolume<D: BlockDevice> {
     name_index: Vec<Option<(u64, String)>>,
 }
 
-impl NtfsVolume<ImageReader> {
+impl NtfsVolume<ReadOnlyDevice> {
+    pub fn open_path(path: impl AsRef<std::path::Path>) -> Result<Self> {
+        Self::open_path_with_progress(path, None)
+    }
+
+    pub fn open_path_with_progress(
+        path: impl AsRef<std::path::Path>,
+        progress: Option<&dyn ScanProgress>,
+    ) -> Result<Self> {
+        let device = open_read_only(path.as_ref()).map_err(NtfsError::Io)?;
+        Self::open_with_progress(device, progress)
+    }
+
+    /// Alias for [`Self::open_path`] (image file or live volume).
     pub fn open_image(path: impl AsRef<std::path::Path>) -> Result<Self> {
-        let device = ImageReader::open(path).map_err(NtfsError::Io)?;
-        Self::open(device)
+        Self::open_path(path)
+    }
+
+    pub fn open_image_with_progress(
+        path: impl AsRef<std::path::Path>,
+        progress: Option<&dyn ScanProgress>,
+    ) -> Result<Self> {
+        Self::open_path_with_progress(path, progress)
     }
 }
 
 impl<D: BlockDevice> NtfsVolume<D> {
-    pub fn open(mut device: D) -> Result<Self> {
+    pub fn open(device: D) -> Result<Self> {
+        Self::open_with_progress(device, None)
+    }
+
+    pub fn open_with_progress(mut device: D, progress: Option<&dyn ScanProgress>) -> Result<Self> {
+        let image_len = device.total_sectors() * device.sector_size();
         let mut boot_buf = vec![0u8; 512];
         device
             .read_sector(0, &mut boot_buf)
             .map_err(NtfsError::Io)?;
         let boot = BootSector::parse(&boot_buf)?;
 
+        if let Some(p) = progress {
+            mark_ntfs_system_regions(p, &boot, image_len);
+            p.on_bytes(0, image_len);
+        }
+
         let record_size = boot.mft_record_size() as usize;
         let entry_count =
-            estimate_mft_entries(&boot, device.total_sectors() * device.sector_size());
+            estimate_mft_entries(&boot, image_len);
+        let mft_base = boot.mft_byte_offset();
+        let mft_end = mft_base.saturating_add(entry_count as u64 * record_size as u64);
 
         let mut name_index = vec![None; entry_count];
         for index in 0..entry_count as u64 {
@@ -59,9 +91,22 @@ impl<D: BlockDevice> NtfsVolume<D> {
                     name_index[index as usize] = Some((name.parent_mft_index, name.name.clone()));
                 }
             }
+            if let Some(p) = progress {
+                let off = mft_base.saturating_add(index * record_size as u64);
+                let end = (off + record_size as u64).min(image_len);
+                if end > off {
+                    p.on_region(off, end, RegionKind::Indexed);
+                }
+                let done = mft_base.saturating_add((index + 1) * record_size as u64);
+                p.on_bytes(done.min(image_len), image_len);
+            }
         }
 
         let bitmap = load_bitmap(&mut device, &boot, record_size)?;
+
+        if let Some(p) = progress {
+            p.on_bytes(image_len.min(mft_end), image_len);
+        }
 
         Ok(Self {
             device,
@@ -76,11 +121,30 @@ impl<D: BlockDevice> NtfsVolume<D> {
     }
 
     pub fn scan_deleted(&mut self) -> Result<Vec<DeletedEntry>> {
+        self.scan_deleted_with_progress(None)
+    }
+
+    pub fn scan_deleted_with_progress(
+        &mut self,
+        progress: Option<&dyn ScanProgress>,
+    ) -> Result<Vec<DeletedEntry>> {
         let record_size = self.boot.mft_record_size() as usize;
         let entry_count = self.name_index.len();
+        let image_len = self.device.total_sectors() * self.device.sector_size();
+        let mft_base = self.boot.mft_byte_offset();
         let mut results = Vec::new();
 
         for index in 0..entry_count as u64 {
+            if let Some(p) = progress {
+                let off = mft_base.saturating_add(index * record_size as u64);
+                let end = (off + record_size as u64).min(image_len);
+                if end > off {
+                    p.on_region(off, end, RegionKind::Scanned);
+                }
+                let done = mft_base.saturating_add((index + 1) * record_size as u64);
+                p.on_bytes(done.min(image_len), image_len);
+            }
+
             if index <= SYSTEM_ENTRY_MAX {
                 continue;
             }
@@ -113,6 +177,10 @@ impl<D: BlockDevice> NtfsVolume<D> {
                 recoverability,
                 modified: entry.standard_info.as_ref().map(|s| s.modified),
             });
+        }
+
+        if let Some(p) = progress {
+            p.on_bytes(image_len, image_len);
         }
 
         results.sort_by(|a, b| a.path.cmp(&b.path));

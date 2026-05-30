@@ -15,9 +15,16 @@
 # =============================================================================
 # Local recovery / test output
 # =============================================================================
-/recovered/
-/out/
-/harness-out/
+# Default Web/CLI recover base (see baize-io paths, BAIZE_RECOVER_BASE)
+baize-recovered/
+
+# Common --output paths from README / USAGE examples
+recovered/
+out/
+
+# Integration / layer test harness output
+harness-out/
+tmp-l3-out/
 
 # =============================================================================
 # IDE & editors
@@ -58,5 +65,6 @@ cobertura.xml
 *.tmp
 *.temp
 *.log
-tmp-l3-out/
+
+# Large generated NTFS test images (regenerate via fixtures/scripts/)
 fixtures/

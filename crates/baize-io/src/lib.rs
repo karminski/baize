@@ -1,8 +1,38 @@
+mod device;
+mod dump;
 mod error;
 mod image;
+mod log_progress;
+mod multi_progress;
+mod paths;
+mod recent_store;
+mod scan_progress;
+mod source;
+mod volumes;
 
+#[cfg(windows)]
+mod windows_volume;
+
+pub use device::{open_read_only, validate_source, ReadOnlyDevice};
+pub use dump::{
+    dump_block_device, verify_dump_sha256, DumpOptions, DumpResult, DEFAULT_DUMP_BUFFER_BYTES,
+    DUMP_SPACE_MARGIN_BYTES,
+};
 pub use error::{IoError, Result};
 pub use image::ImageReader;
+pub use log_progress::LogScanProgress;
+pub use multi_progress::MultiScanProgress;
+pub use scan_progress::{RegionKind, ScanProgress};
+pub use paths::{default_recover_output_base, recover_output_base_path};
+pub use recent_store::record_recent_image;
+pub use volumes::{
+    classify_target, discover_images_in_user_folders, list_recent_images, list_volumes, probe_image,
+    probe_target, validate_image_path, ImageInfo, ProbeResult, TargetKind, VolumeInfo,
+};
+pub use source::{
+    classify_source, drive_letter_for_display, is_windows_volume_path, normalize_windows_volume,
+    SourceKind,
+};
 
 use std::io;
 

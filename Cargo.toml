@@ -6,7 +6,10 @@ members = [
     "crates/baize-carve",
     "crates/baize-llm",
     "crates/baize-core",
+    "crates/baize-tui",
+    "crates/baize-agent",
     "crates/baize-cli",
+    "crates/baize-server",
 ]
 
 [workspace.package]
@@ -28,4 +31,22 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zip = "2.2"
+flate2 = "1.0"
 memchr = "2.7"
+rayon = "1.10"
+mime_guess = "2.0"
+comfy-table = "7.1"
+owo-colors = "4.2"
+indicatif = "0.17"
+console = "0.15"
+miette = { version = "7.6", features = ["fancy"] }
+ratatui = "0.29"
+crossterm = "0.28"
+schemars = "0.8"
+dialoguer = "0.11"
+axum = { version = "0.8", features = ["macros"] }
+tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }
+uuid = { version = "1.11", features = ["v4", "serde"] }
+webbrowser = "1.0"
+async-stream = "0.3"
+futures = "0.3"

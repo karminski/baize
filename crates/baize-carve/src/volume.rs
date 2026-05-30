@@ -1,22 +1,32 @@
 use crate::error::Result;
-use crate::scanner::{scan_device, CarvedBlob};
-use baize_io::{BlockDevice, ImageReader};
+use crate::scanner::{scan_device_with_progress, CarvedBlob};
+use baize_io::{open_read_only, BlockDevice, ReadOnlyDevice, ScanProgress};
 
 pub struct CarveVolume<D: BlockDevice> {
     device: D,
     blobs: Vec<CarvedBlob>,
 }
 
-impl CarveVolume<ImageReader> {
+impl CarveVolume<ReadOnlyDevice> {
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
-        let device = ImageReader::open(path).map_err(crate::error::CarveError::Io)?;
-        Self::open_device(device)
+        Self::open_with_progress(path, None)
+    }
+
+    pub fn open_with_progress(
+        path: impl AsRef<std::path::Path>,
+        progress: Option<&dyn ScanProgress>,
+    ) -> Result<Self> {
+        let device = open_read_only(path.as_ref()).map_err(crate::error::CarveError::Io)?;
+        Self::open_device_with_progress(device, progress)
     }
 }
 
 impl<D: BlockDevice> CarveVolume<D> {
-    pub fn open_device(mut device: D) -> Result<Self> {
-        let blobs = scan_device(&mut device)?;
+    fn open_device_with_progress(
+        mut device: D,
+        progress: Option<&dyn ScanProgress>,
+    ) -> Result<Self> {
+        let blobs = scan_device_with_progress(&mut device, progress)?;
         Ok(Self { device, blobs })
     }
 

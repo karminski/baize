@@ -1,6 +1,7 @@
+use crate::layer3::scan::open_carve_volume;
+use crate::source::ensure_source_accessible;
 use crate::types::{LlmRecoverOptions, RecoverResult, RecoveredFile};
-use crate::{CoreError, Result};
-use baize_carve::CarveVolume;
+use crate::{CoreError, Result, ScanProgress};
 use baize_llm::{LlmClient, LlmConfig, LlmPipeline, PipelineOptions, RecoveredBlob};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -13,33 +14,45 @@ pub fn recover_carved_blobs(
     carve_ids: Option<&[u64]>,
     llm: &LlmRecoverOptions,
 ) -> Result<RecoverResult> {
+    recover_carved_blobs_with_progress(image_path, output_dir, carve_ids, llm, None)
+}
+
+pub fn recover_carved_blobs_with_progress(
+    image_path: impl AsRef<Path>,
+    output_dir: impl AsRef<Path>,
+    carve_ids: Option<&[u64]>,
+    llm: &LlmRecoverOptions,
+    progress: Option<&dyn ScanProgress>,
+) -> Result<RecoverResult> {
     let image_path = image_path.as_ref();
-    if !image_path.exists() {
-        return Err(CoreError::ImageNotFound(image_path.display().to_string()));
-    }
+    ensure_source_accessible(image_path)?;
 
     let output_dir = output_dir.as_ref();
     fs::create_dir_all(output_dir.join("carved")).map_err(|e| CoreError::Recover(e.to_string()))?;
 
-    let mut volume =
-        CarveVolume::open(image_path).map_err(|e| CoreError::Recover(e.to_string()))?;
+    let mut volume = open_carve_volume(image_path, None)?;
     let blobs = volume
         .scan()
         .map_err(|e| CoreError::Recover(e.to_string()))?;
 
     let id_set: Option<HashSet<u64>> = carve_ids.map(|ids| ids.iter().copied().collect());
 
+    let to_recover: Vec<_> = blobs
+        .into_iter()
+        .filter(|blob| id_set.as_ref().map(|ids| ids.contains(&blob.disk_offset)).unwrap_or(true))
+        .collect();
+
+    let total_bytes = to_recover.iter().map(|b| b.size.max(1)).sum::<u64>().max(1);
+    if let Some(p) = progress {
+        p.on_bytes(0, total_bytes);
+    }
+
     let mut recovered_blobs = Vec::new();
     let mut recovered = Vec::new();
     let mut seq = 0usize;
+    let mut bytes_done = 0u64;
 
-    for blob in blobs {
-        if let Some(ref ids) = id_set {
-            if !ids.contains(&blob.disk_offset) {
-                continue;
-            }
-        }
-
+    for blob in to_recover {
         let data = volume
             .read_blob(blob.disk_offset, blob.size)
             .map_err(|e| CoreError::Recover(e.to_string()))?;
@@ -47,6 +60,11 @@ pub fn recover_carved_blobs(
         let name = format!("Recovered_{seq:04}.{}", blob.extension);
         let out_path = output_dir.join("carved").join(&name);
         fs::write(&out_path, &data).map_err(|e| CoreError::Recover(e.to_string()))?;
+
+        bytes_done = bytes_done.saturating_add(data.len() as u64);
+        if let Some(p) = progress {
+            p.on_bytes(bytes_done.min(total_bytes), total_bytes);
+        }
 
         let sha256 = hex::encode(Sha256::digest(&data));
         let path = format!("\\carved\\{name}");
@@ -67,6 +85,13 @@ pub fn recover_carved_blobs(
             quality_reason: blob.quality_reason.clone(),
             source: Some(blob.source.clone()),
             llm_summary: None,
+            llm_suggested_path: None,
+            llm_path_confidence: None,
+            llm_path_reason: None,
+            source_layer: Some(3),
+            duplicate_of: None,
+            selected_as_best: None,
+            selection_reason: None,
         });
 
         recovered_blobs.push(RecoveredBlob {
@@ -107,6 +132,11 @@ pub fn recover_carved_blobs(
             enable_extraction: llm.enable_extraction,
             enable_quality_review: llm.enable_quality_review,
             enable_type_correction: llm.enable_type_correction,
+            triage_policy: llm.enable_triage.then(|| baize_llm::TriageLlmPolicy {
+                enabled: true,
+                large_file_bytes: llm.triage_options().large_file_bytes,
+                scenario: triage_scenario_name(llm),
+            }),
         };
         let pr = pipeline
             .run(output_dir, recovered_blobs, &opts)
@@ -152,6 +182,7 @@ pub fn recover_carved_blobs(
                 recovered[i].quality_reason = blob.quality_reason.clone();
                 recovered[i].source = Some(blob.source.clone());
                 recovered[i].llm_summary = blob.llm_summary.clone();
+                recovered[i].source_layer = Some(3);
             }
         }
     }
@@ -168,5 +199,15 @@ pub fn recover_carved_blobs(
         llm_report_path,
         llm_renamed,
         llm_repaired,
+        dedupe_summary: None,
+        triage_summary: None,
     })
+}
+
+fn triage_scenario_name(llm: &LlmRecoverOptions) -> String {
+    if llm.enable_triage {
+        "triage".into()
+    } else {
+        "none".into()
+    }
 }

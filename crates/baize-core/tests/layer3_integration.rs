@@ -4,6 +4,7 @@ use baize_core::{
     recover_carved_blobs, scan_auto, scan_carved_blobs, scan_carved_files, scan_deleted_files,
     LlmRecoverOptions,
 };
+use baize_ntfs::CarveOptions;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -150,7 +151,7 @@ fn auto_mode_uses_layer3_on_wiped_image() {
         return;
     };
 
-    let scan = scan_auto(&img).expect("auto scan");
+    let scan = scan_auto(&img, None, None, CarveOptions::default()).expect("auto scan");
     assert_eq!(scan.layer, 3);
     let with_hash = manifest
         .recoverable_blobs

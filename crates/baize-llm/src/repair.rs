@@ -1,5 +1,9 @@
 use crate::client::{block_on_chat, LlmClient};
 use crate::error::{LlmError, Result};
+use crate::repairers::{
+    repair_json_fragment, repair_markup_fragment, repair_pdf_trailer, repair_rtf_fragment,
+    repair_sqlite_pages, repair_zip_central_directory, write_artifact,
+};
 use std::io::{Cursor, Write};
 use std::path::Path;
 
@@ -15,6 +19,9 @@ pub struct RepairOutput {
     pub output_path: String,
     pub repaired: bool,
     pub note: String,
+    pub repair_kind: String,
+    pub confidence: f32,
+    pub validation_note: String,
 }
 
 pub fn repair_file(
@@ -24,28 +31,63 @@ pub fn repair_file(
 ) -> Result<RepairOutput> {
     std::fs::create_dir_all(output_dir.join("repaired"))?;
 
-    if input.extension == "docx" || input.extension == "zip" {
+    let safe_base = sanitize_base(&input.path);
+    let ext = input.extension.to_ascii_lowercase();
+
+    if matches!(ext.as_str(), "json") {
+        if let Some(artifact) = repair_json_fragment(client, &input.data)? {
+            let output_path = write_artifact(output_dir, &safe_base, &artifact)?;
+            return Ok(output_from_artifact(output_path, artifact));
+        }
+    }
+
+    if matches!(ext.as_str(), "xml" | "html" | "htm") {
+        if let Some(artifact) = repair_markup_fragment(client, &input.data, &ext)? {
+            let output_path = write_artifact(output_dir, &safe_base, &artifact)?;
+            return Ok(output_from_artifact(output_path, artifact));
+        }
+    }
+
+    if ext == "rtf" {
+        if let Some(artifact) = repair_rtf_fragment(&input.data) {
+            let output_path = write_artifact(output_dir, &safe_base, &artifact)?;
+            return Ok(output_from_artifact(output_path, artifact));
+        }
+    }
+
+    if ext == "sqlite" || ext == "db" {
+        if let Some(artifact) = repair_sqlite_pages(&input.data) {
+            let output_path = write_artifact(output_dir, &safe_base, &artifact)?;
+            return Ok(output_from_artifact(output_path, artifact));
+        }
+    }
+
+    if input.extension == "docx" {
         return repair_zip_xml(client, output_dir, input);
     }
 
-    if input.extension == "pdf" && !input.data.windows(5).any(|w| w == b"%%EOF") {
-        let mut fixed = input.data.clone();
-        fixed.extend_from_slice(b"\n%%EOF\n");
-        let out_path = output_dir
-            .join("repaired")
-            .join(format!("{}_repaired.pdf", sanitize_base(&input.path)));
-        std::fs::write(&out_path, &fixed)?;
-        return Ok(RepairOutput {
-            output_path: out_path.display().to_string(),
-            repaired: true,
-            note: "Appended %%EOF heuristic".into(),
-        });
+    if input.extension == "zip" {
+        if let Some(artifact) = repair_zip_central_directory(&input.data)? {
+            let output_path = write_artifact(output_dir, &safe_base, &artifact)?;
+            return Ok(output_from_artifact(output_path, artifact));
+        }
+        return repair_zip_xml(client, output_dir, input);
+    }
+
+    if input.extension == "pdf" {
+        if let Some(artifact) = repair_pdf_trailer(&input.data) {
+            let output_path = write_artifact(output_dir, &safe_base, &artifact)?;
+            return Ok(output_from_artifact(output_path, artifact));
+        }
     }
 
     Ok(RepairOutput {
         output_path: String::new(),
         repaired: false,
         note: "No repair applied".into(),
+        repair_kind: "none".into(),
+        confidence: 0.0,
+        validation_note: "No supported repair matched".into(),
     })
 }
 
@@ -60,6 +102,9 @@ fn repair_zip_xml(
             output_path: String::new(),
             repaired: false,
             note: "ZIP already valid".into(),
+            repair_kind: "none".into(),
+            confidence: 1.0,
+            validation_note: "ZIP archive opened successfully".into(),
         });
     }
 
@@ -69,6 +114,9 @@ fn repair_zip_xml(
             output_path: String::new(),
             repaired: false,
             note: "No XML fragment found".into(),
+            repair_kind: "none".into(),
+            confidence: 0.0,
+            validation_note: "No Office XML root was found".into(),
         });
     };
 
@@ -91,7 +139,24 @@ fn repair_zip_xml(
         output_path: docx_out.display().to_string(),
         repaired: true,
         note: "Repaired XML and repacked minimal docx".into(),
+        repair_kind: "office_xml_repack".into(),
+        confidence: 0.7,
+        validation_note: "Repacked minimal DOCX with repaired document.xml".into(),
     })
+}
+
+fn output_from_artifact(
+    output_path: String,
+    artifact: crate::repairers::RepairArtifact,
+) -> RepairOutput {
+    RepairOutput {
+        output_path,
+        repaired: true,
+        note: artifact.validation_note.clone(),
+        repair_kind: artifact.repair_kind,
+        confidence: artifact.confidence,
+        validation_note: artifact.validation_note,
+    }
 }
 
 fn extract_xml_fragment(data: &[u8]) -> Option<String> {

@@ -18,7 +18,7 @@ impl BootSector {
             return Err(NtfsError::InvalidBootSector);
         }
         if &data[3..7] != b"NTFS" {
-            return Err(NtfsError::InvalidBootSector);
+            return Err(NtfsError::NotNtfsVolume);
         }
 
         let bytes_per_sector = u16::from_le_bytes([data[0x0B], data[0x0C]]);
@@ -73,9 +73,15 @@ impl BootSector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::NtfsError;
 
     #[test]
-    fn rejects_short_buffer() {
-        assert!(BootSector::parse(&[0u8; 32]).is_err());
+    fn rejects_non_ntfs_oem() {
+        let mut buf = vec![0u8; 512];
+        buf[3..11].copy_from_slice(b"FAT32   ");
+        assert!(matches!(
+            BootSector::parse(&buf),
+            Err(NtfsError::NotNtfsVolume)
+        ));
     }
 }

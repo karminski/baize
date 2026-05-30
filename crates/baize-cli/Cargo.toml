@@ -12,7 +12,20 @@ path = "src/main.rs"
 
 [dependencies]
 baize-core = { path = "../baize-core" }
+baize-io = { path = "../baize-io" }
+baize-tui = { path = "../baize-tui" }
+baize-agent = { path = "../baize-agent" }
+baize-server = { path = "../baize-server" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+tokio.workspace = true
 baize-ntfs = { path = "../baize-ntfs" }
 baize-llm = { path = "../baize-llm" }
 clap.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+comfy-table.workspace = true
+owo-colors.workspace = true
+indicatif.workspace = true
+console.workspace = true
+miette.workspace = true
+thiserror.workspace = true

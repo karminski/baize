@@ -1,14 +1,15 @@
 use crate::boot::BootSector;
 use crate::carve::{
-    carve_mft_records, dedupe_by_offset, dedupe_prefer_old_fragments, drop_synthetic_fragments,
-    filter_new_fs_active, read_attribute_data, CarvedRecord,
+    carve_all_passes, carve_mft_records, dedupe_by_offset, dedupe_prefer_old_fragments,
+    drop_synthetic_fragments, filter_new_fs_active, read_attribute_data, CarveOptions,
+    CarvedRecord,
 };
 use crate::path_tree::{
     build_layer2_warnings, build_name_index, compute_tree_stats, resolve_path, OutputLayout,
     PathConfidence, TreeStats,
 };
 use crate::{NtfsError, Result};
-use baize_io::{BlockDevice, ImageReader};
+use baize_io::{open_read_only, BlockDevice, ReadOnlyDevice, ScanProgress};
 
 #[derive(Debug, Clone)]
 pub struct CarvedFileEntry {
@@ -36,10 +37,37 @@ impl<D: BlockDevice> CarvedVolume<D> {
     }
 }
 
-impl CarvedVolume<ImageReader> {
+impl CarvedVolume<ReadOnlyDevice> {
     pub fn open_carve(path: impl AsRef<std::path::Path>) -> Result<Self> {
-        let device = ImageReader::open(path).map_err(NtfsError::Io)?;
-        Self::open_carve_device(device)
+        Self::open_carve_with_options(path, CarveOptions::default())
+    }
+
+    pub fn open_carve_with_options(
+        path: impl AsRef<std::path::Path>,
+        opts: CarveOptions,
+    ) -> Result<Self> {
+        Self::open_carve_with_options_and_progress(path, opts, None)
+    }
+
+    pub fn open_carve_with_options_and_progress(
+        path: impl AsRef<std::path::Path>,
+        opts: CarveOptions,
+        progress: Option<&dyn ScanProgress>,
+    ) -> Result<Self> {
+        let path = path.as_ref();
+        let mut device = open_read_only(path).map_err(NtfsError::Io)?;
+        let mut boot_buf = vec![0u8; 512];
+        device
+            .read_sector(0, &mut boot_buf)
+            .map_err(NtfsError::Io)?;
+        let boot = BootSector::parse(&boot_buf)?;
+        let records = carve_all_passes(path, &mut device, &boot, opts, progress)?;
+
+        Ok(Self {
+            device,
+            boot,
+            records,
+        })
     }
 }
 
@@ -57,7 +85,12 @@ impl<D: BlockDevice> CarvedVolume<D> {
 
         let mut records = carve_mft_records(&mut device, record_size, sector_size, mft_base)?;
         if record_size != 4096 {
-            records.extend(carve_mft_records(&mut device, 4096, sector_size, mft_base)?);
+            records.extend(carve_mft_records(
+                &mut device,
+                4096,
+                sector_size,
+                mft_base,
+            )?);
         }
         let records = dedupe_by_offset(records);
         let records = dedupe_prefer_old_fragments(&boot, records);

@@ -20,7 +20,8 @@ Open partition image (read-only)
   → Dedupe overlapping hits
   → Output CarvedBlob list (offset, size, type, source, quality)
   → Recover to {output}/carved/Recovered_NNNN.ext
-  → [optional --llm] type correction → quality review → naming → repair → reassembly → extraction report
+  → [optional --llm] type correction → quality review → naming → extended repair → reassembly → extraction report
+  → [optional --dedupe / --auto-merge] duplicate grouping → best-copy selection
 ```
 
 ## Supported Signatures (MVP)
@@ -41,11 +42,19 @@ Open partition image (read-only)
 1. **Type correction** — ZIP/Office/text-like samples → corrected type and extension
 2. **Quality review** — low-confidence / truncated / text-like blobs → true/false and score refinement
 3. **Naming** — sample content → filename + summary
-4. **Repair** — truncated ZIP/XML → tag completion → repack
+4. **Repair** — JSON/markup/RTF/PDF/ZIP/SQLite structural repair where safe
 5. **Reassembly** — text-like fragments → clustered semantic ordering and overlap-aware merge
 6. **Extraction** — failed debris → NER report (`llm_report.md`)
 
 Configuration via `.env` (see `.env.example`): OpenAI-compatible API, thinking mode, retries.
+
+## Layer 2 LLM Assist
+
+Layer 2 can optionally ask the LLM for `_flat/` and `_partial/` path suggestions. These suggestions are written as metadata (`llm_suggested_path`, `llm_path_confidence`, `llm_path_reason`) and do not change the on-disk output path by default.
+
+## Cross-Layer Dedupe
+
+`--dedupe` marks duplicates within a recovery result. `--auto-merge` explicitly runs multiple recovery layers into subdirectories and then selects the best copy by SHA-256, weak metadata similarity, quality score, integrity, source layer, and path confidence.
 
 ## Auto Mode
 

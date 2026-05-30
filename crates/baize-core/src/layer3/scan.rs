@@ -1,16 +1,22 @@
+use crate::source::ensure_source_accessible;
 use crate::types::{CarveStats, DeletedFileInfo, ScanResult};
-use crate::{CoreError, Result};
+use crate::{CoreError, Result, ScanProgress};
 use baize_carve::CarveVolume;
 use std::collections::HashMap;
 use std::path::Path;
 
 pub fn scan_carved_blobs(image_path: impl AsRef<Path>) -> Result<ScanResult> {
-    let image_path = image_path.as_ref();
-    if !image_path.exists() {
-        return Err(CoreError::ImageNotFound(image_path.display().to_string()));
-    }
+    scan_carved_blobs_with_progress(image_path, None)
+}
 
-    let volume = CarveVolume::open(image_path).map_err(|e| CoreError::Scan(e.to_string()))?;
+pub fn scan_carved_blobs_with_progress(
+    image_path: impl AsRef<Path>,
+    progress: Option<&dyn ScanProgress>,
+) -> Result<ScanResult> {
+    let image_path = image_path.as_ref();
+    ensure_source_accessible(image_path)?;
+
+    let volume = open_carve_volume(image_path, progress)?;
     let blobs = volume.scan().map_err(|e| CoreError::Scan(e.to_string()))?;
 
     let mut by_type: HashMap<String, usize> = HashMap::new();
@@ -41,6 +47,9 @@ pub fn scan_carved_blobs(image_path: impl AsRef<Path>) -> Result<ScanResult> {
             source: Some(blob.source.clone()),
             llm_summary: None,
             llm_renamed: None,
+            llm_suggested_path: None,
+            llm_path_confidence: None,
+            llm_path_reason: None,
         });
     }
 
@@ -58,5 +67,19 @@ pub fn scan_carved_blobs(image_path: impl AsRef<Path>) -> Result<ScanResult> {
         deleted_count: files.len(),
         recoverable_count: files.len(),
         files,
+        triage_summary: None,
+        disk_layout: None,
     })
+}
+
+pub fn open_carve_volume(
+    image_path: &Path,
+    progress: Option<&dyn ScanProgress>,
+) -> Result<CarveVolume<baize_io::ReadOnlyDevice>> {
+    if let Some(prog) = progress {
+        CarveVolume::open_with_progress(image_path, Some(prog))
+    } else {
+        CarveVolume::open(image_path)
+    }
+    .map_err(|e| CoreError::Scan(e.to_string()))
 }

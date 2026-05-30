@@ -5,7 +5,14 @@ use crate::naming::{content_sample, suggest_name, NamingInput};
 use crate::reassembly::{reassemble_text_fragments, FragmentBlock};
 use crate::repair::{repair_file, RepairInput};
 use crate::scoring::{review_blob_quality, should_review_with_llm};
-use crate::type_correction::{correct_file_type, strip_duplicate_extension, TypeCorrectionInput};
+use crate::triage_policy::{
+    should_extract_with_llm, should_name_with_llm, should_repair_with_llm,
+    should_type_correct_with_llm, TriageLlmPolicy,
+};
+use crate::type_correction::{
+    correct_file_type, deterministic_type_correction, strip_duplicate_extension,
+    TypeCorrectionInput,
+};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
@@ -16,6 +23,7 @@ pub struct PipelineOptions {
     pub enable_extraction: bool,
     pub enable_quality_review: bool,
     pub enable_type_correction: bool,
+    pub triage_policy: Option<TriageLlmPolicy>,
 }
 
 #[derive(Debug, Clone)]
@@ -69,29 +77,28 @@ impl LlmPipeline {
 
         if opts.enable_type_correction {
             for blob in &mut result.blobs {
-                match correct_file_type(
-                    &self.client,
-                    &TypeCorrectionInput {
-                        extension: blob.extension.clone(),
-                        file_type: blob.file_type.clone(),
-                        data: blob.data.clone(),
-                    },
-                ) {
-                    Ok(c) => {
-                        if c.corrected_extension != blob.extension
-                            || c.corrected_file_type != blob.file_type
-                        {
-                            result.type_corrected_count += 1;
+                let input = TypeCorrectionInput {
+                    extension: blob.extension.clone(),
+                    file_type: blob.file_type.clone(),
+                    data: blob.data.clone(),
+                };
+                if let Some(policy) = &opts.triage_policy {
+                    if policy.enabled {
+                        if let Some(c) = deterministic_type_correction(&input) {
+                            if apply_type_correction(blob, &c) {
+                                result.type_corrected_count += 1;
+                            }
+                            continue;
                         }
-                        blob.corrected_file_type = Some(c.corrected_file_type.clone());
-                        blob.corrected_extension = Some(c.corrected_extension.clone());
-                        blob.file_type = c.corrected_file_type;
-                        blob.extension = c.corrected_extension;
-                        if !c.reason.is_empty() {
-                            blob.quality_reason = Some(merge_reason(
-                                blob.quality_reason.as_deref(),
-                                &format!("type correction: {}", c.reason),
-                            ));
+                        if !should_type_correct_with_llm(blob, policy) {
+                            continue;
+                        }
+                    }
+                }
+                match correct_file_type(&self.client, &input) {
+                    Ok(c) => {
+                        if apply_type_correction(blob, &c) {
+                            result.type_corrected_count += 1;
                         }
                     }
                     Err(e) => result.warnings.push(format!("type correction failed: {e}")),
@@ -123,6 +130,11 @@ impl LlmPipeline {
 
         if opts.enable_naming {
             for blob in &mut result.blobs {
+                if let Some(policy) = &opts.triage_policy {
+                    if policy.enabled && !should_name_with_llm(blob, policy) {
+                        continue;
+                    }
+                }
                 let sample = content_sample(&blob.data, &blob.file_type);
                 match suggest_name(
                     &self.client,
@@ -154,6 +166,11 @@ impl LlmPipeline {
 
         if opts.enable_repair {
             for blob in result.blobs.clone() {
+                if let Some(policy) = &opts.triage_policy {
+                    if policy.enabled && !should_repair_with_llm(&blob, policy) {
+                        continue;
+                    }
+                }
                 match repair_file(
                     &self.client,
                     output_dir,
@@ -199,6 +216,12 @@ impl LlmPipeline {
                 .blobs
                 .iter()
                 .filter(|b| b.integrity == "truncated")
+                .filter(|b| {
+                    opts.triage_policy
+                        .as_ref()
+                        .map(|policy| should_extract_with_llm(b, policy))
+                        .unwrap_or(true)
+                })
                 .map(|b| DebrisSample {
                     carve_id: b.carve_id,
                     sample: content_sample(&b.data, &b.file_type),
@@ -236,4 +259,23 @@ fn merge_reason(existing: Option<&str>, new_reason: &str) -> String {
         Some(existing) if !existing.is_empty() => format!("{existing}; {new_reason}"),
         _ => new_reason.to_string(),
     }
+}
+
+fn apply_type_correction(
+    blob: &mut RecoveredBlob,
+    c: &crate::type_correction::TypeCorrectionOutput,
+) -> bool {
+    let changed =
+        c.corrected_extension != blob.extension || c.corrected_file_type != blob.file_type;
+    blob.corrected_file_type = Some(c.corrected_file_type.clone());
+    blob.corrected_extension = Some(c.corrected_extension.clone());
+    blob.file_type = c.corrected_file_type.clone();
+    blob.extension = c.corrected_extension.clone();
+    if !c.reason.is_empty() {
+        blob.quality_reason = Some(merge_reason(
+            blob.quality_reason.as_deref(),
+            &format!("type correction: {}", c.reason),
+        ));
+    }
+    changed
 }
